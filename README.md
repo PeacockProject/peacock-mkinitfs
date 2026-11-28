@@ -50,7 +50,7 @@ At boot, `/init` execs `/init.sh`. The script locates the base partition by
 label (`ROOT` by default), mounts it at `/new_root`, and `switch_root`s to
 `/sbin/init`. In the Peacock base, `/sbin/init` is a symlink to
 `/sbin/peacock-init`, so `peacock-init` becomes PID 1. It then reads
-`/peacock/etc/active-flavor`, bind-mounts the shared base trees into
+`/etc/peacock/active-flavor`, bind-mounts the shared base trees into
 `/flavors/<active>`, and enters the flavor in its own PID+mount namespace
 (plain chroot when namespaces are unavailable). The initramfs is gone after
 `switch_root`; flavor startup, supervision, and recovery are entirely

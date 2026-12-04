@@ -80,7 +80,7 @@ bootlog_try_label_or_fallback() {
         bootlog_try_mount_dev "$dev" && return 0
     done
     # Resolve by PARTNAME when by-name symlinks are not available.
-    for uevent in /sys/class/block/mmcblk0p*/uevent; do
+    for uevent in /sys/class/block/mmcblk*p*/uevent; do
         [ -f "$uevent" ] || continue
         pn="$(/bin/busybox sed -n 's/^PARTNAME=//p' "$uevent" 2>/dev/null || true)"
         case "$pn" in

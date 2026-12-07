@@ -61,3 +61,32 @@ func TestRootDiscoveryHasNoPartitionNameAssumptions(t *testing.T) {
 		}
 	}
 }
+
+// BusyBox switch_root checks getpid()==1 and prints usage when run as a child.
+// The shell is PID 1, so every handoff must exec it rather than fork it.
+func TestSwitchRootHandoffUsesExec(t *testing.T) {
+	for _, initSystem := range []string{"openrc", "systemd"} {
+		t.Run(initSystem, func(t *testing.T) {
+			initPath := filepath.Join(t.TempDir(), "init.sh")
+			if err := GenerateInitScript(initPath, InitConfig{
+				RootLabel:  "ROOT",
+				InitSystem: initSystem,
+			}); err != nil {
+				t.Fatalf("GenerateInitScript: %v", err)
+			}
+			initBody, err := os.ReadFile(initPath)
+			if err != nil {
+				t.Fatalf("read generated init: %v", err)
+			}
+			if !strings.Contains(string(initBody), "exec /bin/busybox switch_root") {
+				t.Fatal("generated init does not exec switch_root")
+			}
+			for _, line := range strings.Split(string(initBody), "\n") {
+				trimmed := strings.TrimSpace(line)
+				if strings.HasPrefix(trimmed, "/bin/busybox switch_root") {
+					t.Errorf("generated init runs switch_root as a child: %q", trimmed)
+				}
+			}
+		})
+	}
+}

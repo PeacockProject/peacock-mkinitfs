@@ -46,10 +46,16 @@ port via `--initramfs-tools`).
 does not start a distro or a flavor; it only finds and mounts the Peacock
 base root, then hands off to it.
 
-At boot, `/init` execs `/init.sh`. The script locates the base partition by
-label (`ROOT` by default), mounts it at `/new_root`, and `switch_root`s to
-`/sbin/init`. In the Peacock base, `/sbin/init` is a symlink to
-`/sbin/peacock-init`, so `peacock-init` becomes PID 1. It then reads
+At boot, `/init` execs `/init.sh`. The script first tries the top-level
+filesystem label (`ROOT` by default). If that fails — the normal monolithic
+layout stores the OS inside a nested GPT container on a host partition — it
+scans block partitions for a GPT header, attaches the matching container with
+`losetup -P`, and selects the subpartition whose filesystem label is `ROOT`.
+The scan never relies on Android names such as `userdata`; the container's
+outer partition name is not part of the layout contract. The root is mounted
+once at `/new_root`, and the script `switch_root`s to `/sbin/init`. In the
+Peacock base, `/sbin/init` is a symlink to `/sbin/peacock-init`, so
+`peacock-init` becomes PID 1. It then reads
 `/etc/peacock/active-flavor`, bind-mounts the shared base trees into
 `/flavors/<active>`, and enters the flavor in its own PID+mount namespace
 (plain chroot when namespaces are unavailable). The initramfs is gone after

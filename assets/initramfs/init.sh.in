@@ -17,10 +17,9 @@
 # Resize2fsPath) are NOT substituted into this file — they drive cpio
 # assembly in mkinitfs.Build instead.
 #
-# Source of truth: peacock-ports/base/peacock-initramfs-tools (installs to
-# /usr/lib/peacock/init.sh.in). The in-tree copy at
-# Peacock/assets/initramfs/init.sh.in is the fallback consumed by mkinitfs
-# when the port has not yet been built.
+# Source of truth: peacock-mkinitfs/assets/initramfs/init.sh.in, embedded in
+# the peacock-mkinitfs binary via //go:embed. Callers may override it with
+# --assets-dir; otherwise the embedded copy is used.
 
 # Continue on errors - many commands will fail in early boot and that's OK
 set +e
@@ -34,91 +33,6 @@ export LD_LIBRARY_PATH=/lib:/usr/lib:/sbin:/usr/sbin
 # Ensure essential mount points exist early
 mkdir -p /proc /sys /dev /run /tmp /etc /usr /lib
 
-# Optional persistent log sink (prefer CACHE partition), best-effort.
-BOOTLOG_MNT="/run/peacock-bootlog"
-BOOTLOG_DEV=""
-BOOTLOG_FILE=""
-bootlog_try_mount_dev() {
-    local dev="$1"
-    [ -n "$dev" ] || return 1
-    [ -b "$dev" ] || return 1
-    [ -n "$BOOTLOG_FILE" ] && return 0
-    /bin/busybox mkdir -p "$BOOTLOG_MNT" 2>/dev/null || true
-    /bin/busybox mount -t ext2 -o rw "$dev" "$BOOTLOG_MNT" >/dev/null 2>&1 || \
-        /bin/busybox mount -o rw "$dev" "$BOOTLOG_MNT" >/dev/null 2>&1 || return 1
-    BOOTLOG_DEV="$dev"
-    BOOTLOG_FILE="$BOOTLOG_MNT/peacock-initramfs.log"
-    echo "=== peacock initramfs boot $(date +%s) ===" >> "$BOOTLOG_FILE" 2>/dev/null || true
-    return 0
-}
-bootlog_try_label_or_fallback() {
-    [ -n "$BOOTLOG_FILE" ] && return 0
-    local dev=""
-    local uevent=""
-    local pn=""
-    local node=""
-    if /bin/busybox --list 2>/dev/null | /bin/busybox grep -qx timeout; then
-        # Prefer a dedicated persistent log partition label first.
-        /bin/busybox timeout 1 /bin/busybox findfs "LABEL=PRP_LOG" >/tmp/findfs.bootdev 2>/dev/null || true
-        dev="$(/bin/busybox cat /tmp/findfs.bootdev 2>/dev/null || true)"
-        bootlog_try_mount_dev "$dev" && return 0
-        /bin/busybox timeout 1 /bin/busybox findfs "LABEL=PRP_ROOTFS" >/tmp/findfs.bootdev 2>/dev/null || true
-        dev="$(/bin/busybox cat /tmp/findfs.bootdev 2>/dev/null || true)"
-        bootlog_try_mount_dev "$dev" && return 0
-        /bin/busybox timeout 1 /bin/busybox findfs "LABEL=CACHE" >/tmp/findfs.bootdev 2>/dev/null || true
-        dev="$(/bin/busybox cat /tmp/findfs.bootdev 2>/dev/null || true)"
-        bootlog_try_mount_dev "$dev" && return 0
-        /bin/busybox timeout 1 /bin/busybox findfs "LABEL=BOOT" >/tmp/findfs.bootdev 2>/dev/null || true
-        dev="$(/bin/busybox cat /tmp/findfs.bootdev 2>/dev/null || true)"
-        /bin/busybox rm -f /tmp/findfs.bootdev >/dev/null 2>&1 || true
-        bootlog_try_mount_dev "$dev" && return 0
-    fi
-    # Prefer Android by-name aliases when present.
-    for dev in /dev/block/by-name/cache /dev/block/platform/*/by-name/cache; do
-        [ -e "$dev" ] || continue
-        dev="$(/bin/busybox readlink -f "$dev" 2>/dev/null || echo "$dev")"
-        bootlog_try_mount_dev "$dev" && return 0
-    done
-    # Resolve by PARTNAME when by-name symlinks are not available.
-    for uevent in /sys/class/block/mmcblk*p*/uevent; do
-        [ -f "$uevent" ] || continue
-        pn="$(/bin/busybox sed -n 's/^PARTNAME=//p' "$uevent" 2>/dev/null || true)"
-        case "$pn" in
-            cache|CACHE)
-                node="${uevent%/uevent}"
-                node="${node##*/}"
-                dev="/dev/$node"
-                bootlog_try_mount_dev "$dev" && return 0
-                ;;
-        esac
-    done
-    # Intentionally no hardcoded device-node fallbacks here.
-    # Keep this path generic: labels, by-name aliases, and PARTNAME probes only.
-    return 1
-}
-bootlog_try_from_root() {
-    [ -n "$BOOTLOG_FILE" ] && return 0
-    local root="$1"
-    local dev=""
-    case "$root" in
-        *s1) dev="${root%s1}s0" ;;
-        *p2) dev="${root%p2}p1" ;;
-    esac
-    bootlog_try_mount_dev "$dev" && return 0
-    return 1
-}
-bootlog_close() {
-    # Never block handoff on debug log sink teardown.
-    if [ -n "$BOOTLOG_FILE" ]; then
-        echo "$(date +%s) PEACOCK: closing bootlog sink" >> "$BOOTLOG_FILE" 2>/dev/null || true
-    fi
-    if [ -n "$BOOTLOG_DEV" ]; then
-        (/bin/busybox umount -l "$BOOTLOG_MNT" >/dev/null 2>&1 || true) &
-    fi
-    BOOTLOG_DEV=""
-    BOOTLOG_FILE=""
-}
-
 # Logging function - writes to multiple places for debugging
 log() {
     local msg="$1"
@@ -127,12 +41,10 @@ log() {
     echo "<6>PEACOCK: $msg" > /proc/kmsg 2>/dev/null || true
     # Keep framebuffer untouched by default (console writes repaint text over splash).
     if [ "${PEACOCK_INIT_CONSOLE_LOG:-0}" = "1" ]; then
-        echo "PEACOCK: $msg" > /dev/console 2>&1 || echo "PEACOCK: $msg" || true
+        echo "PEACOCK: $msg" > /dev/console 2>&1 || echo "PEACOCK: $msg" >&2 || true
     fi
-    # Keep RAM log always.
+    # Keep RAM log always; it is copied onto the mounted root before handoff.
     echo "$line" >> /tmp/peacock-init.log 2>/dev/null || true
-    # Mirror to BOOT log sink when available.
-    [ -n "$BOOTLOG_FILE" ] && echo "$line" >> "$BOOTLOG_FILE" 2>/dev/null || true
 }
 
 # Helper function to show splash message with debugging
@@ -202,7 +114,6 @@ flash_led() { :; }
 /bin/busybox mountpoint -q /proc 2>/dev/null || /bin/busybox mount -t proc proc /proc
 /bin/busybox mountpoint -q /sys 2>/dev/null || /bin/busybox mount -t sysfs sysfs /sys
 /bin/busybox mountpoint -q /dev 2>/dev/null || /bin/busybox mount -t devtmpfs dev /dev
-bootlog_try_label_or_fallback || true
 
 log "=== Peacock Initramfs Starting ==="
 
@@ -211,13 +122,13 @@ log "Checking framebuffer devices..."
 ls -la /dev/graphics/ 2>&1 | head -5 | while read line; do log "FB DEV: $line"; done || true
 ls -la /dev/fb* 2>&1 | while read line; do log "FB: $line"; done || true
 
-# Wait for fb0 to appear (up to 10s) like pmOS
-for i in 1 2 3 4 5 6 7 8 9 10; do
+# Wait briefly for fb0; root discovery must not be held hostage by display init.
+for i in 1 2 3; do
     [ -e /dev/fb0 ] && break
     /bin/busybox sleep 1
 done
 if [ ! -e /dev/fb0 ]; then
-    log "ERROR: /dev/fb0 did not appear after waiting 10 seconds"
+    log "ERROR: /dev/fb0 did not appear after waiting 3 seconds"
 fi
 
 # Try to set framebuffer mode if unset
@@ -285,8 +196,6 @@ if [ -z "$FBDEV" ]; then
 fi
 
 splash "Peacock Initramfs: Booting..." 1
-log "Holding splash for 3 seconds for visibility..."
-/bin/busybox sleep 3
 
 # Load modules (simplified)
 # for mod in /lib/modules/*/kernel/drivers/*; do insmod $mod; done
@@ -313,196 +222,26 @@ find_root_by_label() {
 splash "Root detect: label lookup..." 3
 find_root_by_label
 
-# Helpers for dynamic device discovery (no hardcoded partition numbers).
-CONTAINERS=""
-PROBE_DEVS=""
-LOOP_DEVICES=""
-append_unique() {
-    local var="$1"
-    local val="$2"
-    [ -n "$val" ] || return 0
-    [ -b "$val" ] || return 0
-    eval "case \" \${$var} \" in *\" $val \"*) : ;; *) $var=\"\${$var} $val\" ;; esac"
-}
-resolve_block_dev() {
-    local dev="$1"
-    local resolved="$dev"
-    local t=""
-    t="$(/bin/busybox readlink -f "$dev" 2>/dev/null || true)"
-    if [ -n "$t" ] && [ -b "$t" ]; then
-        resolved="$t"
-    fi
-    echo "$resolved"
-}
-add_container_candidates() {
-    local dev=""
-    local auto_userdata=""
-    # Prefer named userdata aliases when available.
-    for dev in /dev/block/by-name/userdata /dev/block/platform/*/by-name/userdata; do
-        [ -e "$dev" ] || continue
-        dev="$(resolve_block_dev "$dev")"
-        append_unique CONTAINERS "$dev"
-    done
-    # Fallback heuristic: choose largest mmc partition from /proc/partitions.
-    # This avoids probing every node with dd in early boot, which may stall on some kernels.
-    if [ -z "$CONTAINERS" ] && [ -r /proc/partitions ]; then
-        auto_userdata="$(
-            /bin/busybox awk '
-                $4 ~ /^mmcblk[0-9]+p[0-9]+$/ {
-                    if ($3 > max) { max=$3; node=$4 }
-                }
-                END {
-                    if (node != "") print "/dev/" node
-                }
-            ' /proc/partitions 2>/dev/null || true
-        )"
-        append_unique CONTAINERS "$auto_userdata"
-    fi
-}
-add_probe_candidates_from_container() {
-    local base_dev="$1"
-    local node=""
-    local cand=""
-    base_dev="$(resolve_block_dev "$base_dev")"
-    node="${base_dev##*/}"
-    for cand in \
-        "/dev/${node}p1" "/dev/${node}p2" "/dev/${node}s0" "/dev/${node}s1" \
-        "/dev/block/${node}p1" "/dev/block/${node}p2" "/dev/block/${node}s0" "/dev/block/${node}s1"; do
-        append_unique PROBE_DEVS "$cand"
-    done
-}
-has_busybox_applet() {
-    # Check whether the applet exists in this busybox build.
-    /bin/busybox --list 2>/dev/null | /bin/busybox grep -qx "$1"
-}
-attach_loop_partitions() {
-    local src="$1"
-    local loopdev=""
-    local node=""
-    local cand=""
-    local ptries=0
-    [ -b "$src" ] || return 1
-    has_busybox_applet losetup || return 1
-    loopdev="$(/bin/busybox losetup -f 2>/dev/null || true)"
-    [ -n "$loopdev" ] || return 1
-    [ -b "$loopdev" ] || return 1
-    /bin/busybox losetup -d "$loopdev" >/dev/null 2>&1 || true
-    /bin/busybox losetup -P "$loopdev" "$src" >/dev/null 2>&1 || return 1
-    LOOP_DEVICES="$LOOP_DEVICES $loopdev"
-    node="${loopdev##*/}"
-    if has_busybox_applet partprobe; then
-        /bin/busybox partprobe "$loopdev" >/dev/null 2>&1 || true
-    fi
-    if has_busybox_applet blockdev; then
-        /bin/busybox blockdev --rereadpt "$loopdev" >/dev/null 2>&1 || true
-    fi
-    while [ "$ptries" -lt 4 ]; do
-        /bin/busybox mdev -s >/dev/null 2>&1 || true
-        cand="$(ensure_block_node "${node}p1" 2>/dev/null || true)"
-        append_unique PROBE_DEVS "$cand"
-        append_unique PROBE_DEVS "/dev/block/${node}p1"
-        cand="$(ensure_block_node "${node}p2" 2>/dev/null || true)"
-        append_unique PROBE_DEVS "$cand"
-        append_unique PROBE_DEVS "/dev/block/${node}p2"
-        ptries=$((ptries + 1))
-        /bin/busybox sleep 1
-    done
-    log "loop partition mapping active: $loopdev -> $src"
-    return 0
-}
-
-ensure_block_node() {
-    local node_name="$1"
-    local devspec=""
-    local maj=""
-    local min=""
-    [ -n "$node_name" ] || return 1
-    [ -b "/dev/$node_name" ] && {
-        echo "/dev/$node_name"
-        return 0
-    }
-    devspec="$(/bin/busybox cat "/sys/class/block/$node_name/dev" 2>/dev/null || true)"
-    case "$devspec" in
-        *:*)
-            maj="${devspec%:*}"
-            min="${devspec#*:}"
-            /bin/busybox mknod "/dev/$node_name" b "$maj" "$min" 2>/dev/null || true
-            ;;
-    esac
-    [ -b "/dev/$node_name" ] && {
-        echo "/dev/$node_name"
-        return 0
-    }
-    return 1
-}
-
-refresh_nested_candidates() {
-    local userdata_dev="$1"
-    local tries=0
-    local node=""
-    local cand=""
-    local base_node=""
-    base_node="${userdata_dev##*/}"
-    while [ "$tries" -lt 4 ]; do
-        /bin/busybox mdev -s >/dev/null 2>&1 || true
-        for node in "${base_node}p1" "${base_node}p2" "${base_node}s0" "${base_node}s1"; do
-            cand="$(ensure_block_node "$node" 2>/dev/null || true)"
-            append_unique PROBE_DEVS "$cand"
-        done
-        tries=$((tries + 1))
-        /bin/busybox sleep 1
-    done
-}
-
-# Source the canonical sub-partition mount shell (installed in the cpio at
-# /usr/lib/peacock/subparts-mount.sh). Provides mount_subparts and helpers.
+# Source generic nested-container discovery helpers. They scan block
+# partitions for a GPT header and match root by filesystem label, so no
+# Android partition name (userdata/USERDATA) is assumed.
 if [ -r /usr/lib/peacock/subparts-mount.sh ]; then
     . /usr/lib/peacock/subparts-mount.sh
 fi
 
-# If label lookup fails, dynamically discover userdata-like containers and ask kernel to expose subparts.
+# If no top-level ROOT exists (monolithic recovery layouts keep the OS in a
+# nested GPT), find the container by signature and map its subpartitions.
+# The helper owns partition refresh and its bounded retry loop.
 if [ -z "$ROOT_DEV" ] || [ ! -b "$ROOT_DEV" ]; then
-    splash "Root detect: container scan..." 3
-    add_container_candidates
-    if [ -n "$CONTAINERS" ]; then
-        log "findfs failed, probing GPT container devices:${CONTAINERS}"
-    else
-        log "findfs failed, no GPT container candidates discovered yet"
+    splash "Root detect: nested GPT scan..." 3
+    if command -v find_root_partition >/dev/null 2>&1; then
+        ROOT_DEV="$(find_root_partition "{{.RootLabel}}" 2>/dev/null || true)"
     fi
-    for dev in $CONTAINERS; do
-        if has_busybox_applet partprobe; then
-            /bin/busybox partprobe "$dev" >/dev/null 2>&1 || true
-        fi
-        if has_busybox_applet blockdev; then
-            /bin/busybox blockdev --rereadpt "$dev" >/dev/null 2>&1 || true
-        fi
-        add_probe_candidates_from_container "$dev"
-        refresh_nested_candidates "$dev"
-        # Keep container scan non-invasive. Deep loop probing is deferred to subparts.
-    done
-    /bin/busybox mdev -s >/dev/null 2>&1 || true
-fi
-
-# Retry label lookup after dynamic rescans.
-if [ -z "$ROOT_DEV" ] || [ ! -b "$ROOT_DEV" ]; then
-    splash "Root detect: label retry..." 3
-    for i in 1 2 3 4 5 6; do
-        find_root_by_label
-        [ -n "$ROOT_DEV" ] && [ -b "$ROOT_DEV" ] && break
-        /bin/busybox sleep 1
-    done
-fi
-
-
-
-# If still unresolved, perform userdata subpartition setup via the sourced helper.
-if [ -z "$ROOT_DEV" ] || [ ! -b "$ROOT_DEV" ]; then
-    splash "Root detect: subparts..." 3
-    log "Entering subparts fallback"
-    if command -v setup_subparts_root_dev >/dev/null 2>&1 && setup_subparts_root_dev ""; then
-        log "subparts: using root candidate $ROOT_DEV"
+    if [ -n "$ROOT_DEV" ] && [ -b "$ROOT_DEV" ]; then
+        log "nested GPT root: $ROOT_DEV"
     else
-        log "subparts: fallback did not find a root candidate"
+        ROOT_DEV=""
+        log "nested GPT scan did not find label {{.RootLabel}}"
     fi
 fi
 
@@ -525,7 +264,6 @@ if [ -z "$ROOT_DEV" ] || [ ! -b "$ROOT_DEV" ]; then
 fi
 
 splash "Found root device: $ROOT_DEV" 3
-bootlog_try_from_root "$ROOT_DEV" || true
 
 # Resize root filesystem to fill partition (if device is larger than image)
 # This is important when flashing to larger SD cards or eMMC
@@ -568,10 +306,6 @@ if [ $mount_rc -ne 0 ]; then
     fi
     exec /bin/busybox sh
 fi
-
-# Skip log copy before switch_root; some downstream kernels/filesystems can stall here.
-# We only keep in-RAM /tmp/peacock-init.log during early boot.
-log "Skipping pre-switch log copy"
 
 # Handover to real init
 log "Switching root to {{.InitSystem}}..."
@@ -631,7 +365,9 @@ stop_fb_refresher() {
     fi
 }
 echo "preclose $(date +%s)" >> /new_root/var/log/peacock-switch-root.status 2>/dev/null || true
-bootlog_close
+# Persist the boot log on the mounted root; the initramfs RAM copy disappears
+# with switch_root. This replaces the old top-level cache/bootlog sink.
+/bin/busybox cp /tmp/peacock-init.log /new_root/var/log/peacock-initramfs.log 2>/dev/null || true
 echo "postclose $(date +%s)" >> /new_root/var/log/peacock-switch-root.status 2>/dev/null || true
 
 if [ "{{.InitSystem}}" = "systemd" ]; then

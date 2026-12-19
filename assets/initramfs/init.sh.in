@@ -38,7 +38,7 @@ log() {
     local msg="$1"
     local line="$(date +%s) PEACOCK: $msg"
     # Write to kernel log buffer (shows in /proc/last_kmsg)
-    echo "<6>PEACOCK: $msg" > /proc/kmsg 2>/dev/null || true
+    echo "<6>PEACOCK: $msg" 2>/dev/null > /dev/kmsg || true
     # Keep framebuffer untouched by default (console writes repaint text over splash).
     if [ "${PEACOCK_INIT_CONSOLE_LOG:-0}" = "1" ]; then
         echo "PEACOCK: $msg" > /dev/console 2>&1 || echo "PEACOCK: $msg" >&2 || true
@@ -231,26 +231,27 @@ fi
 
 # If no top-level ROOT exists (monolithic recovery layouts keep the OS in a
 # nested GPT), find the container by signature and map its subpartitions.
-# The helper owns partition refresh and its bounded retry loop.
-if [ -z "$ROOT_DEV" ] || [ ! -b "$ROOT_DEV" ]; then
-    splash "Root detect: nested GPT scan..." 3
+# The MMC controller can appear after /init starts. The helper retries
+# loop partitions, but an empty outer scan also needs another chance.
+attempt=0
+while [ -z "$ROOT_DEV" ] || [ ! -b "$ROOT_DEV" ]; do
+    if [ "$attempt" -gt 0 ]; then
+        /bin/busybox sleep 1
+        find_root_by_label
+        [ -n "$ROOT_DEV" ] && [ -b "$ROOT_DEV" ] && break
+    fi
+    attempt=$((attempt + 1))
+    splash "Root detect: nested GPT scan ($attempt/12)..." 3
     if command -v find_root_partition >/dev/null 2>&1; then
         ROOT_DEV="$(find_root_partition "{{.RootLabel}}" 2>/dev/null || true)"
     fi
     if [ -n "$ROOT_DEV" ] && [ -b "$ROOT_DEV" ]; then
         log "nested GPT root: $ROOT_DEV"
-    else
-        ROOT_DEV=""
-        log "nested GPT scan did not find label {{.RootLabel}}"
+        break
     fi
-fi
-
-# Deep ext4 probe intentionally disabled to avoid device-specific I/O hangs.
-# If no candidate was found above, we fail fast to shell below for interactive debugging.
-if [ -z "$ROOT_DEV" ] || [ ! -b "$ROOT_DEV" ]; then
-    splash "Root detect: no candidate" 3
-    log "No root candidate selected; skipping deep ext4 probe to avoid hangs"
-fi
+    ROOT_DEV=""
+    [ "$attempt" -lt 12 ] || break
+done
 
 # Flash 3x = root device search complete
 flash_led 3 200
@@ -259,6 +260,8 @@ if [ -z "$ROOT_DEV" ] || [ ! -b "$ROOT_DEV" ]; then
     log "Error: Could not find root device with label {{.RootLabel}}"
     log "Available block devices:"
     /bin/busybox ls -la /dev/block/ 2>/dev/null | while read line; do log "BLOCK: $line"; done || /bin/busybox ls -la /dev/ | /bin/busybox grep -E "mmcblk|sd" | while read line; do log "DEV: $line"; done || true
+    splash "Root detect: no candidate" 3
+    echo "Peacock: no root device labelled {{.RootLabel}} after $attempt scans" >/dev/console
     log "Dropping to shell..."
     exec /bin/busybox sh
 fi
@@ -300,6 +303,7 @@ fi
 if [ $mount_rc -ne 0 ]; then
     log "Error: Failed to mount $ROOT_DEV"
     splash "Error: Failed to mount $ROOT_DEV" 6
+    echo "Peacock: mount failed for $ROOT_DEV (status $mount_rc)" >/dev/console
     # Try to copy log to rootfs before dropping to shell
     if [ -d /new_root ]; then
         cp /tmp/peacock-init.log /new_root/tmp/peacock-init.log 2>/dev/null || true

@@ -29,7 +29,6 @@ type InitConfig struct {
 	InitSystem        string // "openrc" or "systemd"
 	RootLabel         string // Filesystem label for root partition (e.g., "ROOT")
 	BusyboxPath       string // Path to static busybox binary
-	Resize2fsPath     string // Path to resize2fs binary (optional, will try to find if empty)
 	SplashPath        string // Path to peacock-splash binary (optional)
 	RefresherPath     string // Path to msm-fb-refresher binary (optional)
 	Architecture      string // Target arch (e.g., "armv7h", "aarch64", "x86_64")
@@ -457,28 +456,6 @@ func Build(output string, cfg InitConfig) error {
 	sbinDir := filepath.Join(tmpDir, "sbin")
 	if err := os.MkdirAll(sbinDir, 0755); err != nil {
 		return err
-	}
-
-	resize2fsPath := cfg.Resize2fsPath
-	if resize2fsPath == "" {
-		for _, path := range []string{"/usr/sbin/resize2fs", "/sbin/resize2fs", "/usr/bin/resize2fs"} {
-			if _, err := os.Stat(path); err == nil {
-				resize2fsPath = path
-				break
-			}
-		}
-	}
-	if resize2fsPath != "" {
-		resize2fsDest := filepath.Join(sbinDir, "resize2fs")
-		resize2fsInput, err := os.ReadFile(resize2fsPath)
-		if err != nil {
-			return fmt.Errorf("failed to read resize2fs binary: %w", err)
-		}
-		if err := os.WriteFile(resize2fsDest, resize2fsInput, 0755); err != nil {
-			return fmt.Errorf("failed to write resize2fs binary: %w", err)
-		}
-	} else {
-		fmt.Fprintf(cfg.logWriter(), "Warning: resize2fs not found, rootfs resize will be skipped\n")
 	}
 
 	runtimeRoot := findFirstExisting(runtimeVendorCandidates(cfg.UtilLinuxBuildDir))

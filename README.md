@@ -18,7 +18,6 @@ build trees for `util-linux` / `lvm2`, `peacock-mkinitfs build` produces a
 `cpio.gz` containing:
 
 - `/bin/busybox` plus the usual applet symlinks.
-- `/sbin/resize2fs` (host fallback if `--resize2fs` is empty).
 - `/sbin/dmsetup` and the required `libdevmapper` / `libblkid` / `libuuid`
   shared libraries, harvested from `--lvm2`.
 - `losetup`, `partx`, `blkid`, `lsblk`, `mount`, ... copied verbatim from

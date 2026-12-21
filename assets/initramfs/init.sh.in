@@ -13,8 +13,8 @@
 #
 # References to the placeholders use Go template action syntax
 # (double-curly dot field). Other InitConfig fields (BusyboxPath, SplashPath,
-# RefresherPath, Architecture, DeviceName, UtilLinuxBuildDir, Lvm2BuildDir,
-# Resize2fsPath) are NOT substituted into this file — they drive cpio
+# RefresherPath, Architecture, DeviceName, UtilLinuxBuildDir, Lvm2BuildDir)
+# are NOT substituted into this file — they drive cpio
 # assembly in mkinitfs.Build instead.
 #
 # Source of truth: peacock-mkinitfs/assets/initramfs/init.sh.in, embedded in
@@ -76,7 +76,10 @@ splash() {
             log "Using framebuffer device: $fbdev"
         fi
         log "Attempting framebuffer splash: $msg"
-        /bin/peacock-splash "$msg" "$y" "$fbdev" 000000 noclear logo "text=$text_color" 2>&1 | while read line; do log "peacock-splash: $line"; done || log "peacock-splash failed for: $msg"
+        # Clear the bootloader artwork once, then retain earlier status lines.
+        local mode=noclear
+        [ "$y" = 1 ] && mode=clear
+        /bin/peacock-splash "$msg" "$y" "$fbdev" 000000 "$mode" logo "text=$text_color" 2>&1 | while read line; do log "peacock-splash: $line"; done || log "peacock-splash failed for: $msg"
     else
         log "peacock-splash not found or not executable"
     fi
@@ -268,28 +271,7 @@ fi
 
 splash "Found root device: $ROOT_DEV" 3
 
-# Resize root filesystem to fill partition (if device is larger than image)
-# This is important when flashing to larger SD cards or eMMC
-# resize2fs can resize unmounted filesystems, so we do it before mounting
-splash "Resizing root filesystem..." 4
-# resize2fs is idempotent ("Nothing to do!" once the fs fills the device), so
-# run it unconditionally before mounting. NOTE: a prior /new_root/.peacock_resized
-# guard was checked + written BEFORE the root was mounted (i.e. onto the
-# initramfs tmpfs at /new_root), so it never persisted and never fired — resize
-# ran every boot regardless. Removed as dead/misleading code. A real
-# resize-once skip would need the marker on the MOUNTED root (online resize
-# after mount); not worth the boot-path risk for what is a cheap no-op.
-if [ -x /sbin/resize2fs ]; then
-    /sbin/resize2fs "$ROOT_DEV" 2>&1 || echo "Warning: resize2fs failed (may already be correct size), continuing..."
-elif command -v resize2fs >/dev/null 2>&1; then
-    resize2fs "$ROOT_DEV" 2>&1 || echo "Warning: resize2fs failed (may already be correct size), continuing..."
-elif /bin/busybox resize2fs "$ROOT_DEV" 2>/dev/null; then
-    echo "Resized using busybox resize2fs"
-else
-    echo "Warning: resize2fs not available, filesystem may not fill partition"
-fi
-
-splash "Mounting root filesystem..." 5
+splash "Mounting root filesystem..." 4
 /bin/busybox mount -t ext4 "$ROOT_DEV" /new_root || \
     /bin/busybox mount -t ext4 -o noload "$ROOT_DEV" /new_root || \
     /bin/busybox mount -t ext2 "$ROOT_DEV" /new_root || \
@@ -302,7 +284,7 @@ if [ $mount_rc -eq 0 ]; then
 fi
 if [ $mount_rc -ne 0 ]; then
     log "Error: Failed to mount $ROOT_DEV"
-    splash "Error: Failed to mount $ROOT_DEV" 6
+    splash "Error: Failed to mount $ROOT_DEV" 5
     echo "Peacock: mount failed for $ROOT_DEV (status $mount_rc)" >/dev/console
     # Try to copy log to rootfs before dropping to shell
     if [ -d /new_root ]; then
@@ -313,9 +295,9 @@ fi
 
 # Handover to real init
 log "Switching root to {{.InitSystem}}..."
-splash "Switching root to {{.InitSystem}}..." 7
+splash "Switching root to {{.InitSystem}}..." 6
 if [ -x /bin/peacock-splash ] && [ -n "$FBDEV" ]; then
-	/bin/peacock-splash "Switching root to {{.InitSystem}}..." 7 "$FBDEV" 000000 noclear logo textmode "text=${PEACOCK_SPLASH_TEXT_COLOR:-FFFF00}" 2>&1 | while read line; do log "peacock-splash: $line"; done || true
+	/bin/peacock-splash "Switching root to {{.InitSystem}}..." 6 "$FBDEV" 000000 noclear logo textmode "text=${PEACOCK_SPLASH_TEXT_COLOR:-FFFF00}" 2>&1 | while read line; do log "peacock-splash: $line"; done || true
 fi
 /bin/busybox mkdir -p /new_root/var/log 2>/dev/null || true
 echo "attempt $(date +%s) init={{.InitSystem}}" >> /new_root/var/log/peacock-switch-root.status 2>/dev/null || true
@@ -385,7 +367,7 @@ if [ "{{.InitSystem}}" = "systemd" ]; then
     fi
     log "switch_root preflight failed for systemd (mountpoint or init missing)"
     echo "fail $(date +%s) systemd preflight" >> /new_root/var/log/peacock-switch-root.status 2>/dev/null || true
-    splash "switch_root failed (systemd)" 8
+    splash "switch_root failed (systemd)" 7
     flash_led 8 120
     exec /bin/busybox sh
 elif [ "{{.InitSystem}}" = "openrc" ]; then
@@ -481,7 +463,7 @@ EOF
     rc=$?
     log "chroot handoff to openrc failed with rc=$rc"
     echo "fail $(date +%s) chroot-openrc rc=$rc" >> /new_root/var/log/peacock-switch-root.status 2>/dev/null || true
-    splash "handoff failed (openrc)" 8
+    splash "handoff failed (openrc)" 7
     flash_led 8 120
     exec /bin/busybox sh
 else

@@ -27,6 +27,7 @@ func TestRootDiscoveryHasNoPartitionNameAssumptions(t *testing.T) {
 	}
 
 	forbiddenInit := []string{
+		"resize2fs",
 		"add_container_candidates",
 		"refresh_nested_candidates",
 		"bootlog_try_label_or_fallback",

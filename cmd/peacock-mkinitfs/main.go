@@ -64,7 +64,6 @@ func newBuildCmd() *cobra.Command {
 		busyboxPath            string
 		splashPath             string
 		refresherPath          string
-		resize2fsPath          string
 		utilLinuxBuildDir      string
 		lvm2BuildDir           string
 		initramfsToolsBuildDir string
@@ -100,7 +99,6 @@ gracefully when absent — matching the in-tree Peacock CLI behavior.`,
 				InitSystem:             initSystem,
 				RootLabel:              rootLabel,
 				BusyboxPath:            busyboxPath,
-				Resize2fsPath:          resize2fsPath,
 				SplashPath:             splashPath,
 				RefresherPath:          refresherPath,
 				Architecture:           architecture,
@@ -121,7 +119,9 @@ gracefully when absent — matching the in-tree Peacock CLI behavior.`,
 	cmd.Flags().StringVar(&busyboxPath, "busybox", "", "Path to the static busybox binary to bundle (required)")
 	cmd.Flags().StringVar(&splashPath, "splash", "", "Path to peacock-splash binary (optional)")
 	cmd.Flags().StringVar(&refresherPath, "refresher", "", "Path to msm-fb-refresher binary (optional)")
-	cmd.Flags().StringVar(&resize2fsPath, "resize2fs", "", "Path to resize2fs binary (optional; autodetected when empty)")
+	// Older Peacock and PRP installers still pass this option.
+	cmd.Flags().String("resize2fs", "", "Ignored for compatibility")
+	_ = cmd.Flags().MarkHidden("resize2fs")
 	cmd.Flags().StringVar(&utilLinuxBuildDir, "util-linux", "", "Staged util-linux port build dir (sbin/, bin/, usr/bin/, lib/, usr/lib/)")
 	cmd.Flags().StringVar(&lvm2BuildDir, "lvm2", "", "Staged lvm2 port build dir (sbin/dmsetup + libs)")
 	cmd.Flags().StringVar(&initramfsToolsBuildDir, "initramfs-tools", "", "Legacy peacock-initramfs-tools port build dir (optional)")
